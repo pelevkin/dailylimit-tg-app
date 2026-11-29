@@ -762,8 +762,38 @@
       projectId: "dailylimit-ec286",
       storageBucket: "dailylimit-ec286.firebasestorage.app",
       messagingSenderId: "1070509576906",
-      appId: "1:1070509576906:web:97bd072e6b8e3dce005a33"
+      appId: "1:1070509576906:web:97bd072e6b8e3dce005a33",
+      measurementId: "G-E35Z1HC4YT"
     };
+
+    // ===================== МЕТРИКИ (Firebase Analytics / GA4) =====================
+    // Отправляются только названия действий и безопасные параметры. Суммы, заметки, имена и сам Telegram-id не передаются.
+    let gaApi = null;
+    const gaQueue = [];
+    function track(name, params) {
+      try {
+        if (gaApi) gaApi.logEvent(gaApi.analytics, name, params || {});
+        else if (gaQueue.length < 50) gaQueue.push([name, params || {}]);
+      } catch (e) {}
+    }
+    async function initAnalytics(app) {
+      try {
+        const mod = await import('https://www.gstatic.com/firebasejs/10.14.1/firebase-analytics.js');
+        if (!(await mod.isSupported())) return;
+        const analytics = mod.getAnalytics(app);
+        gaApi = { analytics, logEvent: mod.logEvent };
+        // Псевдоним пользователя: часть SHA-256 от id с солью (сам id не передаётся)
+        try {
+          const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('dl-v1:' + currentUser.id));
+          mod.setUserId(analytics, Array.from(new Uint8Array(buf)).slice(0, 12).map(b => b.toString(16).padStart(2, '0')).join(''));
+        } catch (e) {}
+        const wa = window.Telegram && window.Telegram.WebApp;
+        const platform = (wa && wa.platform) || 'web';
+        mod.setUserProperties(analytics, { app_lang: state.lang || 'ru', platform });
+        track('app_open', { lang: state.lang || 'ru', platform, theme: (wa && wa.colorScheme) || 'web' });
+        gaQueue.splice(0).forEach(([n, p]) => mod.logEvent(analytics, n, p));
+      } catch (e) {}
+    }
 
     const TELEGRAM_BOT_USERNAME = "dailylim_bot";
     const DEVELOPER_TG_URL = "https://t.me/pelevkin";
@@ -2113,6 +2143,7 @@
     function loadEntryIntoForm(id) {
       const entry = (ensureMyProfile(state).entries || []).find(e => String(e.id) === String(id));
       if (!entry) return;
+      track('entry_edit_started');
       document.getElementById('dateInput').value = entry.date;
       document.getElementById('balanceInput').value = String(entry.balance);
       document.getElementById('noteInput').value = entry.note || '';
@@ -2352,6 +2383,7 @@
         const m = document.getElementById('criticalModal');
         m.classList.remove('hidden');
         m.classList.add('flex');
+        track('critical_alert_shown');
       } catch (e) {}
     }
 
@@ -2418,6 +2450,7 @@
     }
 
     function switchTab(name) {
+      if (name !== currentTab) track('tab_view', { tab: name });
       currentTab = name;
       document.querySelectorAll('[data-view]').forEach(v => {
         const show = v.getAttribute('data-view') === name;
@@ -2560,6 +2593,7 @@
 
       renderAll();
       showToast(t('toastRemovedPartner'), 'info');
+      track('partner_removed');
 
       try {
         localStorage.setItem(LOCAL_CACHE_PREFIX + activeRoomId, JSON.stringify(state));
@@ -2650,6 +2684,7 @@
       viewMode = 'mine';
       await connectRoom(OWN_ROOM_ID);
       showToast(t('toastKickedFromRoom'), 'info');
+      track('removed_from_room');
     }
 
     async function leaveSharedRoom() {
@@ -2663,6 +2698,7 @@
       try { localStorage.removeItem(LOCAL_CACHE_PREFIX + oldRoom); } catch (e) {}
       viewMode = 'mine';
       await connectRoom(OWN_ROOM_ID);
+      track('room_left');
     }
 
     async function connectRoom(roomId, seedProfile = null, allowJoin = false) {
@@ -2768,6 +2804,7 @@
     document.querySelectorAll('.view-mode-btn').forEach(btn => {
       btn.addEventListener('click', () => {
         viewMode = btn.getAttribute('data-view-mode') || 'mine';
+        track('view_mode_changed', { mode: viewMode });
         renderAll();
       });
     });
@@ -2835,6 +2872,8 @@
       renderAll();
       openSavedModal(dateVal, numBalance, isUpdate);
       triggerDirectLinkOnSave();
+      track('entry_saved', { is_update: isUpdate ? 1 : 0 });
+      track('ad_triggered');
       await persistState(state);
     });
 
@@ -2844,6 +2883,7 @@
       myProfile.entries = myProfile.entries.filter(item => item.id !== id);
       renderAll();
       showToast(t('toastDeletedEntry'), 'info');
+      track('entry_deleted');
       await persistState(state);
     }
 
@@ -2866,6 +2906,7 @@
     document.getElementById('headerLangSelect').addEventListener('change', async (e) => {
       const chosen = normalizeLang(e.target.value);
       localStorage.setItem(MANUAL_LANG_KEY, chosen);
+      track('lang_changed', { lang: chosen });
       state.lang = chosen;
       renderAll();
       await persistState(state);
@@ -2873,12 +2914,14 @@
 
     document.getElementById('headerCurrencySelect').addEventListener('change', async (e) => {
       const preset = CURRENCY_PRESETS[e.target.value] || CURRENCY_PRESETS.UAH;
+      track('currency_changed', { currency: preset.code });
       state.currency = { mode: preset.code, symbol: preset.symbol, code: preset.code };
       renderAll();
       await persistState(state);
     });
 
     document.getElementById('btnDonate').addEventListener('click', (e) => {
+      track('donate_click');
       if (tg && typeof tg.openLink === 'function') {
         e.preventDefault();
         try { tg.openLink('https://donatello.to/daily_limit'); } catch (err) { window.open('https://donatello.to/daily_limit', '_blank', 'noopener,noreferrer'); }
@@ -2896,7 +2939,7 @@
     document.getElementById('journalNextMonth').addEventListener('click', () => shiftJournalMonth(1));
 
     document.getElementById('criticalLaterBtn').addEventListener('click', closeCriticalAlert);
-    document.getElementById('criticalOpenBtn').addEventListener('click', () => { closeCriticalAlert(); openAnalytics(); });
+    document.getElementById('criticalOpenBtn').addEventListener('click', () => { track('critical_alert_open_analytics'); closeCriticalAlert(); openAnalytics(); });
     document.querySelectorAll('.tab[data-tab]').forEach(b => b.addEventListener('click', () => switchTab(b.getAttribute('data-tab'))));
     document.getElementById('btnAddEntry').addEventListener('click', openEntrySheet);
     document.getElementById('btnCloseEntrySheet').addEventListener('click', closeEntrySheet);
@@ -2904,6 +2947,7 @@
     document.querySelectorAll('[data-proxy-click]').forEach(el => el.addEventListener('click', () => document.getElementById(el.getAttribute('data-proxy-click')).click()));
 
     document.getElementById('btnOpenShare').addEventListener('click', () => {
+      track('share_opened');
       document.getElementById('shareModal').classList.remove('hidden');
       document.getElementById('shareModal').classList.add('flex');
     });
@@ -2947,6 +2991,7 @@
         const seed = JSON.parse(JSON.stringify(ensureMyProfile(state)));
         await connectRoom(cleanCode, seed, true);
         showToast(t('toastJoinedRoom'), 'success');
+        track('room_joined');
       } catch (err) {
         showToast(t('toastRoomNotFound'), 'error');
       }
@@ -2975,6 +3020,7 @@
       document.getElementById('confirmModal').classList.remove('flex');
       renderAll();
       showToast(t('toastCleared'), 'info');
+      track('log_cleared');
       await persistState(state);
     });
 
@@ -2989,6 +3035,7 @@
         const app = initializeApp(FIREBASE_CONFIG);
         const db = getFirestore(app);
         cloudApi = { db, doc, getDoc, setDoc, updateDoc, onSnapshot, arrayUnion, deleteField };
+        initAnalytics(app);
         const openedByInvite = /^FAM-[A-Z0-9]{16,32}$/.test(invitedRoom) && activeRoomId === invitedRoom && activeRoomId !== OWN_ROOM_ID;
         let inviteSeed = null;
         if (openedByInvite) {
